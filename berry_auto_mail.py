@@ -162,7 +162,7 @@ def kill_tree(proc):
         pass
 
 
-def start_electron(start_url="https://berryhub.org/", force_no_proxy=False):
+def start_electron(start_url="https://berryhub.org/", force_no_proxy=False, wait_ready_file=False):
     is_win = os.name == "nt"
     is_mac = sys.platform == "darwin"
     if is_mac:
@@ -172,6 +172,10 @@ def start_electron(start_url="https://berryhub.org/", force_no_proxy=False):
     if not electron.exists():
         raise RuntimeError(f"electron binary missing: {electron}")
     env = dict(os.environ, ELECTRON_CDP_PORT=CDP_PORT, ELECTRON_DISABLE_SANDBOX="1")
+    if wait_ready_file:
+        # 关键: 主进程过墙检测 → 就绪文件; playwright 在过墙后才连接 (调试器在场会被雷池识别)
+        env["ELECTRON_READY_FILE"] = str(WORK / "session-ready.json")
+        (WORK / "session-ready.json").unlink(missing_ok=True)
     if not is_mac:  # macOS 真机用原生 UA/真 GPU, 不做任何伪装
         env["ELECTRON_UA"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.130 Safari/537.36"
     if force_no_proxy:
@@ -201,7 +205,7 @@ def start_electron(start_url="https://berryhub.org/", force_no_proxy=False):
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=2) as r:
                 json.loads(r.read().decode())
-            return proc
+            break
         except Exception:
             if i == 30:
                 try:
@@ -212,7 +216,23 @@ def start_electron(start_url="https://berryhub.org/", force_no_proxy=False):
                 except Exception:
                     pass
             time.sleep(1)
-    raise RuntimeError("Electron CDP 未在 90s 内就绪")
+    else:
+        raise RuntimeError("Electron CDP 未在 90s 内就绪")
+    # 等主进程报告过墙完成 (调试器在此之前绝不接入)
+    if wait_ready_file:
+        rf = WORK / "session-ready.json"
+        log("等待主进程报告过墙 (调试器过墙后才接入)...")
+        for i in range(150):
+            if rf.exists():
+                try:
+                    info = json.loads(rf.read_text(encoding="utf-8"))
+                    log(f"主进程确认过墙: {info.get('title', '')[:40]}")
+                except Exception:
+                    pass
+                return proc
+            time.sleep(4)
+        raise RuntimeError("主进程 600s 内未报告过墙 (雷池未放行)")
+    return proc
 
 
 FINGERPRINT_SPOOF_JS = """
