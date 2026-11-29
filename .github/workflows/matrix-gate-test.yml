@@ -1,0 +1,37 @@
+name: matrix-gate-test
+# 一次性测全部未试过的 macOS 硬件池, 哪个过墙哪个当生产池
+on:
+  workflow_dispatch:
+jobs:
+  gate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-13, macos-14, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install deps
+        run: |
+          pip install --quiet playwright
+          npm install electron@44.7.0 --no-audit --no-fund
+          test -d node_modules/electron/dist/Electron.app || node node_modules/electron/install.js
+          test -d node_modules/electron/dist/Electron.app || { echo "!! electron missing"; exit 1; }
+          echo "electron OK on ${{ matrix.os }}"
+      - name: Gate test
+        run: python macos_gate_test.py
+      - name: Upload cookies on pass
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: passed-cookies-${{ matrix.os }}
+          path: passed-cookies.json
+          retention-days: 1
+          if-no-files-found: ignore
