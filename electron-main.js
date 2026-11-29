@@ -35,3 +35,22 @@ if (process.env.ELECTRON_UA) {
 });
 
 app.on('window-all-closed', () => app.quit());
+
+// ── 过墙检测: 主进程轮询标题 (主进程=应用本身, 非调试器, 雷池探测不到) ──
+// 页面标题含 BerryHub 且非挑战页 → 写就绪文件, 外部 playwright 此时才可安全接入
+const fs = require('fs');
+const readyFile = process.env.ELECTRON_READY_FILE;
+if (readyFile) {
+  const rdTimer = setInterval(() => {
+    try {
+      const wins = BrowserWindow.getAllWindows();
+      const w = wins[0];
+      if (!w || w.isDestroyed()) return;
+      const t = w.webContents.getTitle();
+      if (t && t.includes('BerryHub')) {
+        fs.writeFileSync(readyFile, JSON.stringify({ title: t, url: w.webContents.getURL() }));
+        clearInterval(rdTimer);
+      }
+    } catch (e) {}
+  }, 2000);
+}
