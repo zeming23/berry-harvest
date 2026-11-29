@@ -25,6 +25,7 @@ import base64
 import email.utils
 import json
 import os
+import random
 import re
 import smtplib
 import socket
@@ -266,14 +267,70 @@ def connect_page():
     return pw, browser, ctx, pg
 
 
+def human_wander(pg, rounds=None):
+    """真人式鼠标游走: 随机点之间带减速曲线的移动"""
+    if rounds is None:
+        rounds = random.randint(2, 4)
+    for _ in range(rounds):
+        try:
+            pg.mouse.move(random.randint(80, 1250), random.randint(80, 760),
+                          steps=random.randint(8, 22))
+        except Exception:
+            return
+        time.sleep(random.uniform(0.08, 0.3))
+
+
+def human_click(pg, locator):
+    """真人式可信点击: 曲线移动→按下→抬起 (CDP Input 事件, isTrusted=true)"""
+    box = locator.bounding_box()
+    if not box:
+        return False
+    tx = box["x"] + box["width"] * random.uniform(0.35, 0.65)
+    ty = box["y"] + box["height"] * random.uniform(0.35, 0.65)
+    human_wander(pg, random.randint(1, 3))
+    pg.mouse.move(tx, ty, steps=random.randint(16, 30))
+    time.sleep(random.uniform(0.15, 0.5))
+    pg.mouse.down()
+    time.sleep(random.uniform(0.05, 0.13))
+    pg.mouse.up()
+    return True
+
+
+def human_type(pg, text):
+    """真人式键入: 逐键随机延迟"""
+    pg.keyboard.type(text, delay=random.randint(70, 150))
+
+
+def gate_click_confirm(pg):
+    """在拦截门上真人式点击确认按钮 (主框架/挑战iframe 都找)"""
+    for fr in pg.frames:
+        try:
+            loc = fr.locator("text=/^(确认|confirm|verify)$/i").first
+            if loc.count() == 0:
+                loc = fr.locator("button:has-text('确认'), button:has-text('Confirm')").first
+            if loc.count() == 0:
+                continue
+            if human_click(pg, loc):
+                log("真人式点击确认 ✓")
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def wait_berryhub_ready(pg, tries=120):
-    """纯被动等雷池自动放行 (实测约需数分钟; 主动点击反而重置挑战计时, 保持零交互)"""
+    """过雷池门: 先被动等待(读页面的真人不会立刻动手), 之后每隔约30s做一次
+    真人式点击(可信鼠标轨迹), 模拟用户读到验证框后的正常反应"""
     for i in range(tries):
         try:
             t = pg.title() or ""
             if "BerryHub" in t:
                 log(f"berryhub 页面就绪 ({i*5}s)")
                 return True
+            if i == 4:
+                human_wander(pg)  # 开局先像人一样看了看页面
+            if i >= 6 and i % 6 == 0:
+                gate_click_confirm(pg)
             if i in (12, 36, 72, 108):
                 txt = (pg.evaluate('document.body.innerText') or "").replace(chr(10), " ")[:80]
                 log(f"等待中 {i*5}s: {txt!r}")
@@ -389,8 +446,29 @@ def ocr_password_candidates(video_path):
 # ─────────────────── 解锁 / 拉订阅 ───────────────────
 
 def try_unlock(pg, post_url, fid, pw):
+    """真人式解锁: 走真实表单(可信键入+可信点击), 失败才退回 fetch POST"""
     pg.goto(post_url, timeout=40000)
-    time.sleep(2)
+    time.sleep(random.uniform(2.5, 4))
+    try:
+        inp = pg.locator('input[type="password"]').first
+        inp.click()  # 可信点击聚焦
+        time.sleep(random.uniform(0.3, 0.8))
+        human_type(pg, pw)
+        time.sleep(random.uniform(0.4, 1.0))
+        btn = pg.locator('input[type=submit], button:has-text("确定")').first
+        if btn.count():
+            human_click(pg, btn)
+        # 等结果: 表单消失/链接出现 (PPW 的 JS 会自己发请求并渲染内容)
+        for _ in range(10):
+            time.sleep(1.5)
+            txt = (pg.evaluate("document.body.innerText") or "")
+            m = re.search(r"https://express-free[^\"<\s]+", txt)
+            if m and 'input[type="password"]' not in pg.content():
+                log("真人表单解锁成功 ✓")
+                return {"isValid": True, "subLink": m.group(0)}
+    except Exception as e:
+        log(f"真人表单解锁异常(转 fetch): {str(e)[:80]}")
+    # fetch POST 兜底
     body = f"fields%5B{fid}%5D={pw}&g-recaptcha-response=&area=0&pss={pw}&idx=0&page=1&formType=&metaKey="
     return pg.evaluate(
         'async ([body, fid]) => { const r = await fetch("/wp-json/wppp/v1/check-content-password/" + fid, {method:"POST", headers:{"Content-Type":"application/x-www-form-urlencoded; charset=UTF-8"}, body, credentials:"include"}); const j = await r.json(); const m = (j.content||"").match(/https:\\/\\/express-free[^"<\\s]+/); return {isValid: j.isValid, subLink: m ? m[0] : null} }',
