@@ -516,9 +516,13 @@ def main():
     cookies_f = STATE / "berry-cookies.json"
     have_cookies = cookies_f.exists()
     start_url = "about:blank" if have_cookies else "https://berryhub.org/"
-    proc = start_electron(start_url)
-    pw = browser = None
+    proc = pw = browser = ctx = pg = None
+    gate_passed = False
     try:
+      # 两次全新会话尝试 (雷池判定有随机性, 每次新会话是一次独立机会)
+      for gate_attempt in range(2):
+        force_no_proxy = gate_attempt == 1  # 第2次强制直连 (第1次有WARP走WARP)
+        proc = start_electron(start_url, force_no_proxy=force_no_proxy)
         pw, browser, ctx, pg = connect_page()
         if have_cookies:
             try:
@@ -529,17 +533,19 @@ def main():
         pg.goto("https://berryhub.org/", timeout=40000)
         try:
             wait_berryhub_ready(pg)
+            gate_passed = True
+            break
         except RuntimeError as gate_err:
-            used_proxy = warp_proxy_available()
+            log(f"第 {gate_attempt+1}/2 次全新会话被拦: {str(gate_err)[:80]}")
             kill_tree(proc)
-            if not used_proxy:
-                raise
-            log("WARP 出口被拦, 降级直连重试")
-            proc = start_electron("https://berryhub.org/", force_no_proxy=True)
-            pw.stop()
-            pw, browser, ctx, pg = connect_page()
-            pg.goto("https://berryhub.org/", timeout=40000)
-            wait_berryhub_ready(pg)
+            try:
+                pw.stop()
+            except Exception:
+                pass
+            pw = browser = None
+            continue
+      if not gate_passed:
+        raise RuntimeError("雷池未放行 (两次全新会话均被拦)")
         try:
             cks = ctx.cookies("https://berryhub.org")
             cookies_f.write_text(json.dumps(cks), encoding="utf-8")
