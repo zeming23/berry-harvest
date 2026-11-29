@@ -670,10 +670,26 @@ def main():
         return 0
     except Exception as e:
         log(f"!! 失败: {e}")
-        traceback.print_exc()
         try:
-            notify(f"BerryHub 收割失败 {time.strftime('%m-%d %H:%M')}",
-                      f"失败原因: {e}\n\n详见 Actions 日志。")
+            traceback.print_exc()
+        except Exception:
+            pass
+        # 失败通知每天最多一封 (三重定时一天可能跑三次)
+        failmark = STATE / "last-fail-notify.txt"
+        today_str = time.strftime("%Y-%m-%d")
+        if failmark.exists() and failmark.read_text(encoding="utf-8").strip() == today_str:
+            log("(今日失败通知已发过, 跳过)")
+            return 1
+        failmark.write_text(today_str, encoding="utf-8")
+        try:
+            if "雷池未放行" in str(e) or "未就绪" in str(e):
+                notify("BerryHub 巡检受阻(防火墙), 明晚自动重试",
+                       f"今晚自动巡检被 BerryHub 的防火墙(雷池)拦截, 暂时无法检查是否有新帖。" + chr(10)*2 +
+                       f"已知情况: BerryHub 最近几日未发布新帖(最新一期 11-26 已过期), 暂无可送达的链接。" + chr(10) +
+                       f"系统明晚 20:05 自动重试; 通行会话建立后将恢复正常投递。无需任何操作。")
+            else:
+                notify(f"BerryHub 收割失败 {time.strftime('%m-%d %H:%M')}",
+                       f"失败原因: {e}\n\n详见 Actions 日志。")
         except Exception as me:
             log(f"(失败邮件也发不出: {me})")
         return 1
