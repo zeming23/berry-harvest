@@ -621,7 +621,15 @@ def main():
       for gate_attempt in range(2):
         force_no_proxy = gate_attempt == 1  # 第2次强制直连 (第1次有WARP走WARP)
         proc = start_electron(start_url, force_no_proxy=force_no_proxy)
-        pw, browser, ctx, pg = connect_page()
+        for ci in range(3):
+            try:
+                pw, browser, ctx, pg = connect_page()
+                break
+            except Exception as ce:
+                log(f"CDP 连接失败({ci+1}/3): {str(ce)[:60]}, 3s 重试")
+                time.sleep(3)
+        else:
+            raise RuntimeError("CDP 连接持续失败")
         if have_cookies:
             try:
                 ctx.add_cookies(json.loads(cookies_f.read_text(encoding="utf-8")))
@@ -632,18 +640,19 @@ def main():
         try:
             wait_berryhub_ready(pg)
             gate_passed = True
-            break
         except RuntimeError as gate_err:
             log(f"第 {gate_attempt+1}/2 次全新会话被拦: {str(gate_err)[:80]}")
-            kill_tree(proc)
-            try:
-                pw.stop()
-            except Exception:
-                pass
-            pw = browser = None
-            continue
-      if not gate_passed:
-        raise RuntimeError("雷池未放行 (两次全新会话均被拦)")
+        if gate_passed:
+            break
+        kill_tree(proc)
+        try:
+            pw.stop()
+        except Exception:
+            pass
+        pw = browser = None
+        time.sleep(3)  # 端口完全释放再重连
+        if not gate_passed:
+            raise RuntimeError("雷池未放行 (两次全新会话均被拦)")
         try:
             cks = ctx.cookies("https://berryhub.org")
             cookies_f.write_text(json.dumps(cks), encoding="utf-8")
@@ -780,8 +789,9 @@ def main():
             pass
         # 失败通知每天最多一封 (三重定时一天可能跑三次)
         failmark = STATE / "last-fail-notify.txt"
+        statusmark = STATE / "last-status-notify.txt"
         today_str = time.strftime("%Y-%m-%d")
-        if failmark.exists() and failmark.read_text(encoding="utf-8").strip() == today_str:
+        if (failmark.exists() and failmark.read_text(encoding="utf-8").strip() == today_str) or            (statusmark.exists() and statusmark.read_text(encoding="utf-8").strip() == today_str):
             log("(今日失败通知已发过, 跳过)")
             return 1
         failmark.write_text(today_str, encoding="utf-8")
