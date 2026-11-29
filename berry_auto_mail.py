@@ -558,10 +558,14 @@ def main():
         last = (STATE / "last-post.txt").read_text(encoding="utf-8").strip() if (STATE / "last-post.txt").exists() else ""
         if link == last:
             log("无新帖, 结束")
-            notify("BerryHub 今日无新帖, 系统正常",
-                   f"今天 BerryHub 没有发布新一期(它自己偶尔跳过, 如 11-21)。" + chr(10)*2 +
-                   f"最近一次成功收割: {(STATE / 'last-harvest.json').read_text(encoding='utf-8')[:200] if (STATE / 'last-harvest.json').exists() else '尚无'}" + chr(10) +
-                   f"系统每日 20:05 自动巡检, 无需任何操作。")
+            # 状态邮件每天最多一封 (三重定时会一天跑三次)
+            sf = STATE / "last-status-notify.txt"
+            if not (sf.exists() and sf.read_text(encoding="utf-8").strip() == time.strftime("%Y-%m-%d")):
+                sf.write_text(time.strftime("%Y-%m-%d"), encoding="utf-8")
+                notify("BerryHub 今日无新帖, 系统正常",
+                       f"今天 BerryHub 没有发布新一期(它自己偶尔跳过, 如 11-21)。" + chr(10)*2 +
+                       f"最近一次成功收割: {(STATE / 'last-harvest.json').read_text(encoding='utf-8')[:200] if (STATE / 'last-harvest.json').exists() else '尚无'}" + chr(10) +
+                       f"系统每日 20:05 自动巡检, 无需任何操作。")
             return 0
         today_str = time.strftime("%Y-%m-%d")
         yesterday = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
@@ -569,10 +573,13 @@ def main():
             # 最新帖已过期且今日无新帖 (跳更) → 静默归档 + 报平安, 不做无效解锁
             log(f"最新帖 {date} 已过期且今日无新帖, 归档")
             (STATE / "last-post.txt").write_text(link, encoding="utf-8")
-            notify("BerryHub 今日无新帖, 系统正常",
-                   f"今天没有发布新一期(他们经常跳更)。" + chr(10) * 2 +
-                   f"最近一期 {title} ({date}) 已过期。" + chr(10) +
-                   f"系统每日 20:05 自动巡检, 发布日当晚会自动送达链接。")
+            sf = STATE / "last-status-notify.txt"
+            if not (sf.exists() and sf.read_text(encoding="utf-8").strip() == time.strftime("%Y-%m-%d")):
+                sf.write_text(time.strftime("%Y-%m-%d"), encoding="utf-8")
+                notify("BerryHub 今日无新帖, 系统正常",
+                       f"今天没有发布新一期(他们经常跳更)。" + chr(10) * 2 +
+                       f"最近一期 {title} ({date}) 已过期。" + chr(10) +
+                       f"系统每日 20:05 自动巡检, 发布日当晚会自动送达链接。")
             return 0
         log(f"发现新帖! 处理 {link}")
 
