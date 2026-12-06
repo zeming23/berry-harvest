@@ -430,12 +430,18 @@ def download_video(vid):
     # 多个 YouTube 客户端: GitHub 数据中心 IP 对不同客户端的风控不同
     clients = ["tv_embedded", "android_vr", "web_safari", "mweb", "web"]
 
+    # 若 workflow 注入了 YouTube cookie 文件, 所有尝试都带上它 (访客 cookie 即可显著降低机器人验证)
+    ck_file = BASE / "youtube_cookies.txt"
+    cookie_args = ["--cookies", str(ck_file)] if ck_file.exists() and ck_file.stat().st_size > 0 else []
+    if cookie_args:
+        log("使用注入的 YouTube cookies 文件")
+
     def run_yt(extra, timeout):
         for client in clients:
             for tag, env in envs:
-                args = ["--extractor-args", f"youtube:player_client={client}"]
+                args = ["--extractor-args", f"youtube:player_client={client}", *cookie_args]
                 cmd = ["yt-dlp", *args, *extra, url]
-                log(f"yt-dlp 尝试({tag}/{client}): {' '.join(extra)[:80]}")
+                log(f"yt-dlp 尝试({tag}/{client}{'+cookie' if cookie_args else ''}): {' '.join(extra)[:80]}")
                 r = subprocess.run(cmd, capture_output=True, text=True,
                                    timeout=timeout, env=env)
                 if r.returncode == 0:

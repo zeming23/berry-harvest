@@ -69,9 +69,16 @@ jobs:
           DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
           TEST_MODE: ${{ github.event.inputs.test }}
           FORCE_NO_COOKIE: ${{ github.event.inputs.no_cookie }}
+          YOUTUBE_COOKIES: ${{ secrets.YOUTUBE_COOKIES }}
           ELECTRON_NO_SPOOF: '1'
           ELECTRON_CDP_PORT: '9223'
         run: |
+          if [ -n "$YOUTUBE_COOKIES" ]; then
+            printf '%s' "$YOUTUBE_COOKIES" > youtube_cookies.txt
+            echo "YouTube cookies loaded: $(wc -l < youtube_cookies.txt) lines"
+          else
+            echo "(no YouTube cookies in secrets)"
+          fi
           python berry_auto_mail.py 2>&1 | tee harvest_run.log
           exit ${PIPESTATUS[0]}
 
