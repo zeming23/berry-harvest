@@ -13,6 +13,10 @@ on:
         description: '测试模式(不发邮件)'
         required: false
         default: ''
+      no_cookie:
+        description: '忽略ZCode会话cookie, 验证纯Electron过墙'
+        required: false
+        default: ''
 permissions:
   contents: write
 jobs:
@@ -64,6 +68,7 @@ jobs:
           BARK_KEY: ${{ secrets.BARK_KEY }}
           DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
           TEST_MODE: ${{ github.event.inputs.test }}
+          FORCE_NO_COOKIE: ${{ github.event.inputs.no_cookie }}
           ELECTRON_NO_SPOOF: '1'
           ELECTRON_CDP_PORT: '9223'
         run: |

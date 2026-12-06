@@ -682,7 +682,13 @@ def main():
     if os.name != "nt" and sys.platform != "darwin":
         sstp_proc = dial_sstp_and_route()
     cookies_f = STATE / "berry-cookies.json"
-    have_cookies = cookies_f.exists()
+    # 2026-12-06: 支持完全不依赖 ZCode 会话 cookie 的运行模式。
+    # 雷池真正探测的是 DevTools 调试器连接, ready-file 机制已让主进程独立过墙;
+    # 设 FORCE_NO_COOKIE=1 时忽略存档 cookie, 验证纯 Electron 会话能否过墙。
+    force_no_cookie = bool(os.environ.get("FORCE_NO_COOKIE"))
+    have_cookies = cookies_f.exists() and not force_no_cookie
+    if force_no_cookie:
+        log("FORCE_NO_COOKIE=1: 忽略存档 cookie, 走纯 Electron 会话过墙")
     start_url = "about:blank" if have_cookies else "https://berryhub.org/"
     proc = pw = browser = ctx = pg = None
     gate_passed = False
