@@ -418,23 +418,30 @@ def download_video(vid):
     out_t = str(WORK / "video.mp4")
     desc_t = str(WORK / "video.description")
     url = f"https://www.youtube.com/watch?v={vid}"
-    # 出口顺序: WARP socks5 → 直连
+    # 出口 × 客户端组合轮换: 不同 runner 的 IP 信誉不同, 穷举找出可用组合
     envs = []
+    clean_env = {k: v for k, v in os.environ.items()
+                 if k.lower() not in ("https_proxy", "http_proxy", "all_proxy")}
     if warp_proxy_available():
-        envs.append(("WARP", {**os.environ,
+        envs.append(("WARP", {**clean_env,
                               "HTTPS_PROXY": "socks5://127.0.0.1:40000",
                               "HTTP_PROXY": "socks5://127.0.0.1:40000"}))
-    envs.append(("直连", dict(os.environ)))
+    envs.append(("直连", clean_env))
+    # 多个 YouTube 客户端: GitHub 数据中心 IP 对不同客户端的风控不同
+    clients = ["tv_embedded", "android_vr", "web_safari", "mweb", "web"]
 
     def run_yt(extra, timeout):
-        for tag, env in envs:
-            cmd = ["yt-dlp", *YT_ARGS, *extra, url]
-            log(f"yt-dlp 尝试({tag}): {' '.join(extra)[:100]}")
-            r = subprocess.run(cmd, capture_output=True, text=True,
-                               timeout=timeout, env=env)
-            if r.returncode == 0:
-                return 0, (r.stdout or ""), tag
-            log(f"yt-dlp({tag}) 失败: {(r.stderr or '')[-300:]}")
+        for client in clients:
+            for tag, env in envs:
+                args = ["--extractor-args", f"youtube:player_client={client}"]
+                cmd = ["yt-dlp", *args, *extra, url]
+                log(f"yt-dlp 尝试({tag}/{client}): {' '.join(extra)[:80]}")
+                r = subprocess.run(cmd, capture_output=True, text=True,
+                                   timeout=timeout, env=env)
+                if r.returncode == 0:
+                    log(f"yt-dlp 成功组合: {tag}/{client}")
+                    return 0, (r.stdout or ""), tag
+                log(f"yt-dlp({tag}/{client}) 失败: {(r.stderr or '')[-160:]}")
         return 1, "", ""
 
     # 1) 描述 (有小概率带出密码, 也用于兜底候选)
