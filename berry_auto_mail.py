@@ -413,21 +413,41 @@ def resolve_video_candidates(channel_url):
 
 
 def download_video(vid):
+    """下载视频并取描述。云端 GitHub 数据中心 IP 直连 YouTube 会触发机器人验证,
+    故优先走 WARP socks5 (与 Electron 同一出口), 失败再回退直连。"""
     out_t = str(WORK / "video.mp4")
     desc_t = str(WORK / "video.description")
-    code, _ = sh(["yt-dlp", *YT_ARGS, "-f", YT_FMT,
-                  "--write-description", "--skip-download", "-o", str(WORK / "video"),
-                  f"https://www.youtube.com/watch?v={vid}"], timeout=600)
+    url = f"https://www.youtube.com/watch?v={vid}"
+    # 出口顺序: WARP socks5 → 直连
+    envs = []
+    if warp_proxy_available():
+        envs.append(("WARP", {**os.environ,
+                              "HTTPS_PROXY": "socks5://127.0.0.1:40000",
+                              "HTTP_PROXY": "socks5://127.0.0.1:40000"}))
+    envs.append(("直连", dict(os.environ)))
+
+    def run_yt(extra, timeout):
+        for tag, env in envs:
+            cmd = ["yt-dlp", *YT_ARGS, *extra, url]
+            log(f"yt-dlp 尝试({tag}): {' '.join(extra)[:100]}")
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=timeout, env=env)
+            if r.returncode == 0:
+                return 0, (r.stdout or ""), tag
+            log(f"yt-dlp({tag}) 失败: {(r.stderr or '')[-300:]}")
+        return 1, "", ""
+
+    # 1) 描述 (有小概率带出密码, 也用于兜底候选)
+    code, _, _ = run_yt(["-f", YT_FMT, "--write-description", "--skip-download",
+                         "-o", str(WORK / "video")], 600)
     if code != 0 or not Path(desc_t).exists():
-        log(f"视频描述获取失败(code={code})")
-        return None, None
-    code, _ = sh(["yt-dlp", *YT_ARGS, "-f", YT_FMT, "--no-playlist",
-                  "-o", out_t, f"https://www.youtube.com/watch?v={vid}"],
-                 timeout=900)
+        log("视频描述获取失败(继续尝试下载视频本体)")
+    # 2) 视频本体
+    code, _, _ = run_yt(["-f", YT_FMT, "--no-playlist", "-o", out_t], 900)
     if code != 0 or not Path(out_t).exists():
-        log(f"视频下载失败(code={code})")
-        return None, None
-    return out_t, desc_t
+        log("视频下载失败(所有出口均尝试过)")
+        return None, desc_t if Path(desc_t).exists() else None
+    return out_t, desc_t if Path(desc_t).exists() else None
 
 
 def ocr_password_candidates(video_path):
