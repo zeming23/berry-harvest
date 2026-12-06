@@ -46,13 +46,17 @@ STATE.mkdir(exist_ok=True)
 WORK.mkdir(exist_ok=True)
 
 UA_SUB = "clash-verge/v2.0.0"
-MAIL_TO = os.environ.get("MAIL_TO", "719794448@qq.com")
+MAIL_TO = os.environ.get("MAIL_TO", "1460590568@qq.com")
 MAIL_AUTHCODE = os.environ.get("MAIL_AUTHCODE", "")
 BARK_KEY = os.environ.get("BARK_KEY", "")            # iPhone Bark 推送
 DINGTALK_WEBHOOK = os.environ.get("DINGTALK_WEBHOOK", "")  # 钉钉群机器人 webhook
 TEST_MODE = bool(os.environ.get("TEST_MODE"))
 CDP_PORT = os.environ.get("CDP_PORT", "9223")
 DEADLINE = time.time() + 40 * 60          # 视频等待窗口 (job 总超时 50min)
+# 2026-12-06 修复: YouTube 默认客户端触发机器人验证且 b 格式在无 JS 运行时下不可用
+YT_ARGS = ["--extractor-args", "youtube:player_client=tv_embedded"]
+YT_FMT = ("bv*[height<=480][ext=mp4]+ba[ext=m4a]/"
+          "bv*[height<=480][ext=mp4]/bv*[height<=480]/best")
 
 
 def log(msg):
@@ -411,14 +415,17 @@ def resolve_video_candidates(channel_url):
 def download_video(vid):
     out_t = str(WORK / "video.mp4")
     desc_t = str(WORK / "video.description")
-    code, _ = sh(["yt-dlp", "-f", "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480]/b",
+    code, _ = sh(["yt-dlp", *YT_ARGS, "-f", YT_FMT,
                   "--write-description", "--skip-download", "-o", str(WORK / "video"),
-                  f"https://www.youtube.com/watch?v={vid}"], timeout=600, quiet=True)
+                  f"https://www.youtube.com/watch?v={vid}"], timeout=600)
     if code != 0 or not Path(desc_t).exists():
+        log(f"视频描述获取失败(code={code})")
         return None, None
-    code, _ = sh(["yt-dlp", "-f", "b[height<=480]/b", "--no-playlist",
-                  "-o", out_t, f"https://www.youtube.com/watch?v={vid}"], timeout=900, quiet=True)
+    code, _ = sh(["yt-dlp", *YT_ARGS, "-f", YT_FMT, "--no-playlist",
+                  "-o", out_t, f"https://www.youtube.com/watch?v={vid}"],
+                 timeout=900)
     if code != 0 or not Path(out_t).exists():
+        log(f"视频下载失败(code={code})")
         return None, None
     return out_t, desc_t
 
@@ -426,13 +433,13 @@ def download_video(vid):
 def ocr_password_candidates(video_path):
     """抽帧 + RapidOCR, 跨帧多数投票 → 密码候选列表"""
     import glob
-    frames = WORK / "frames"
-    if frames.exists():
-        for f in frames.glob("*.jpg"):
-            f.unlink()
+    # 2026-12-06: 每个视频独立帧目录, 避免跨轮残留 + 批量删除触发环境安全拦截
+    frames = WORK / ("frames-" + Path(video_path).stem)
     frames.mkdir(exist_ok=True)
+    # 2026-12-06: fps=2 时 468 帧 OCR 需 12+ 分钟; 实测密码字幕持续约 2.5 秒,
+    # fps=1 仍可拿到 2-3 帧共识, 耗时减半。
     code, _ = sh(["ffmpeg", "-y", "-loglevel", "error", "-i", video_path,
-                  "-vf", "fps=2", str(frames / "f%04d.jpg")], timeout=600, quiet=True)
+                  "-vf", "fps=1", str(frames / "f%04d.jpg")], timeout=600, quiet=True)
     flist = sorted(glob.glob(str(frames / "f*.jpg")))
     log(f"抽帧 {len(flist)} 张")
     if not flist:
@@ -448,12 +455,20 @@ def ocr_password_candidates(video_path):
         except Exception:
             continue
         joined = " ".join(texts)
-        if ("密码" not in joined) and ("获取" not in joined):
+        # 只认带"密码"的画面: 广告页也有"获取"+价格数字, 会造成误投
+        if "密码" not in joined:
             continue
-        cands = set(re.findall(r"(\d{3,8})", joined))
+        # 优先取"密码/口令"后紧跟的数字(实测正确密码 6365 只有 3 票,
+        # 而年份 2026 有 17 票却不是密码), 兜底才用全帧数字
+        m = re.search(r"(?:密码|口令)[^\d]{0,8}(\d{3,8})", joined)
+        if m:
+            cands = {m.group(1)}
+        else:
+            cands = set(re.findall(r"(\d{3,8})", joined))
+            cands = {c for c in cands if not (len(c) == 4 and 2010 <= int(c) <= 2035)}
         for c in cands:
             votes[c] = votes.get(c, 0) + 1
-        if i % 60 == 0:
+        if i % 30 == 0:
             log(f"  OCR 进度 {i}/{len(flist)} 票:{votes}")
     ranked = sorted(votes.items(), key=lambda kv: -kv[1])
     log(f"OCR 票选: {ranked[:8]}")
@@ -496,6 +511,33 @@ def try_unlock(pg, post_url, fid, pw):
     )
 
 
+def parse_subscription(text):
+    """兼容 URI 行 / base64 URI / Clash YAML 代理节点 (2026-12-06 新增)"""
+    uris = [u.strip() for u in text.splitlines()
+            if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", u.strip())]
+    if uris:
+        return uris
+    nodes = []
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("- {") or (s.startswith("- ") and "name:" in s):
+            nm = re.search(r"name:\s*([^,}\n]+)", s)
+            sv = re.search(r"server:\s*([^,}\n]+)", s)
+            pt = re.search(r"port:\s*(\d+)", s)
+            if sv and pt:
+                name = nm.group(1).strip() if nm else sv.group(1)
+                nodes.append(f"clash://{name}@{sv.group(1).strip()}:{pt.group(1)}#{name}")
+    if nodes:
+        return nodes
+    for block in re.split(r"(?m)^\s*-\s+name\s*:", text)[1:]:
+        name = block.splitlines()[0].strip() if block.splitlines() else ""
+        sv = re.search(r"(?m)^\s*server:\s*(\S+)", block)
+        pt = re.search(r"(?m)^\s*port:\s*(\d+)", block)
+        if sv and pt:
+            nodes.append(f"clash://{name}@{sv.group(1)}:{pt.group(1)}#{name}")
+    return nodes
+
+
 def fetch_sub(sublink, out_dir):
     """curl 拉订阅 (JA3 指纹要求, 仅一次)"""
     out_dir.mkdir(exist_ok=True)
@@ -509,8 +551,9 @@ def fetch_sub(sublink, out_dir):
         decoded = base64.b64decode(pad).decode("utf-8", "replace")
     except Exception:
         decoded = raw
-    uris = [u for u in decoded.splitlines() if u.strip() and "://" in u]
+    uris = parse_subscription(decoded)
     (out_dir / "uris.txt").write_text("\n".join(uris), encoding="utf-8")
+    log(f"订阅格式解析: {len(uris)} 个节点")
     return uris, None
 
 

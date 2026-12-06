@@ -1,3 +1,4 @@
 work/
 harvest_run.log
 node_modules/
+__pycache__/
