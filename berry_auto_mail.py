@@ -566,12 +566,27 @@ def parse_subscription(text):
 
 
 def fetch_sub(sublink, out_dir):
-    """curl 拉订阅 (JA3 指纹要求, 仅一次)"""
+    """curl 拉订阅 (app UA + 多出口回退: CF 挑战页时换 WARP)"""
     out_dir.mkdir(exist_ok=True)
     raw_p = out_dir / "raw.txt"
-    subprocess.run(["curl", "-s", "--max-time", "40", "-A", UA_SUB, sublink, "-o", str(raw_p)], timeout=60)
-    raw = raw_p.read_text(encoding="utf-8", errors="replace")
-    log(f"订阅响应: {len(raw)} 字节, 开头={raw[:120]!r}")
+    raw = ""
+    clean_env = {k: v for k, v in os.environ.items()
+                 if k.lower() not in ("https_proxy", "http_proxy", "all_proxy")}
+    routes = [("直连", clean_env)]
+    if warp_proxy_available():
+        routes.insert(0, ("WARP", {**clean_env,
+                                   "HTTPS_PROXY": "socks5://127.0.0.1:40000",
+                                   "HTTP_PROXY": "socks5://127.0.0.1:40000"}))
+    for tag, env in routes:
+        subprocess.run(["curl", "-s", "--max-time", "40", "-A", UA_SUB,
+                        sublink, "-o", str(raw_p)], timeout=60, env=env)
+        raw = raw_p.read_text(encoding="utf-8", errors="replace")
+        challenged = ("Just a moment" in raw or "cf-challenge" in raw
+                      or raw.lstrip().lower().startswith("<!doctype html"))
+        log(f"订阅响应({tag}): {len(raw)} 字节, 开头={raw[:80]!r}")
+        if not challenged:
+            break
+        log(f"订阅({tag}) 遇到 CF 挑战页, 换下一出口")
     if '"status":"fail"' in raw:
         return None, raw.strip()[:200]
     # base64 解码仅在结果确实含订阅 URI 时采用; 否则用原文 (Clash YAML 必须走原文)
