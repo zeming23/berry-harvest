@@ -564,14 +564,21 @@ def fetch_sub(sublink, out_dir):
     raw_p = out_dir / "raw.txt"
     subprocess.run(["curl", "-s", "--max-time", "40", "-A", UA_SUB, sublink, "-o", str(raw_p)], timeout=60)
     raw = raw_p.read_text(encoding="utf-8", errors="replace")
+    log(f"订阅响应: {len(raw)} 字节, 开头={raw[:120]!r}")
     if '"status":"fail"' in raw:
         return None, raw.strip()[:200]
+    # base64 解码仅在结果确实含订阅 URI 时采用; 否则用原文 (Clash YAML 必须走原文)
+    decoded = raw
     try:
         pad = raw.strip() + "=" * (-len(raw.strip()) % 4)
-        decoded = base64.b64decode(pad).decode("utf-8", "replace")
+        cand = base64.b64decode(pad).decode("utf-8", "replace")
+        if "://" in cand and len(cand) >= len(raw) // 2:
+            decoded = cand
     except Exception:
-        decoded = raw
+        pass
     uris = parse_subscription(decoded)
+    if not uris:
+        uris = parse_subscription(raw)  # 兜底: 再按原文解析一次
     (out_dir / "uris.txt").write_text("\n".join(uris), encoding="utf-8")
     log(f"订阅格式解析: {len(uris)} 个节点")
     return uris, None
