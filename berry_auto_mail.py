@@ -694,136 +694,136 @@ def main():
             pass
         pw = browser = None
         time.sleep(3)  # 端口完全释放再重连
-        if not gate_passed:
-            raise RuntimeError("雷池未放行 (两次全新会话均被拦)")
-        try:
-            cks = ctx.cookies("https://berryhub.org")
-            cookies_f.write_text(json.dumps(cks), encoding="utf-8")
-            log(f"通行 cookie 已存档 ({len(cks)} 条)")
-        except Exception as e:
-            log(f"cookie 存档失败(忽略): {e}")
+      if not gate_passed:
+          raise RuntimeError("雷池未放行 (两次全新会话均被拦)")
+      try:
+          cks = ctx.cookies("https://berryhub.org")
+          cookies_f.write_text(json.dumps(cks), encoding="utf-8")
+          log(f"通行 cookie 已存档 ({len(cks)} 条)")
+      except Exception as e:
+          log(f"cookie 存档失败(忽略): {e}")
 
-        # 1) 侦察最新帖
-        r = api_posts(pg)
-        if r["s"] != 200:
-            raise RuntimeError(f"wp-json 状态 {r['s']}")
-        latest = r["j"][0]
-        link, title, date = latest["link"], latest["title"]["rendered"], latest["date"]
-        log(f"最新帖: {title} ({date})")
+      # 1) 侦察最新帖
+      r = api_posts(pg)
+      if r["s"] != 200:
+          raise RuntimeError(f"wp-json 状态 {r['s']}")
+      latest = r["j"][0]
+      link, title, date = latest["link"], latest["title"]["rendered"], latest["date"]
+      log(f"最新帖: {title} ({date})")
 
-        last = (STATE / "last-post.txt").read_text(encoding="utf-8").strip() if (STATE / "last-post.txt").exists() else ""
-        if link == last:
-            log("无新帖, 结束")
-            # 状态邮件每天最多一封 (三重定时会一天跑三次)
-            sf = STATE / "last-status-notify.txt"
-            if not (sf.exists() and sf.read_text(encoding="utf-8").strip() == time.strftime("%Y-%m-%d")):
-                sf.write_text(time.strftime("%Y-%m-%d"), encoding="utf-8")
-                notify("BerryHub 今日无新帖, 系统正常",
-                       f"今天 BerryHub 没有发布新一期(它自己偶尔跳过, 如 11-21)。" + chr(10)*2 +
-                       f"最近一次成功收割: {(STATE / 'last-harvest.json').read_text(encoding='utf-8')[:200] if (STATE / 'last-harvest.json').exists() else '尚无'}" + chr(10) +
-                       f"系统每日 20:05 自动巡检, 无需任何操作。")
-            return 0
-        today_str = time.strftime("%Y-%m-%d")
-        yesterday = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
-        if date < yesterday:
-            # 最新帖已过期且今日无新帖 (跳更) → 静默归档 + 报平安, 不做无效解锁
-            log(f"最新帖 {date} 已过期且今日无新帖, 归档")
-            (STATE / "last-post.txt").write_text(link, encoding="utf-8")
-            sf = STATE / "last-status-notify.txt"
-            if not (sf.exists() and sf.read_text(encoding="utf-8").strip() == time.strftime("%Y-%m-%d")):
-                sf.write_text(time.strftime("%Y-%m-%d"), encoding="utf-8")
-                notify("BerryHub 今日无新帖, 系统正常",
-                       f"今天没有发布新一期(他们经常跳更)。" + chr(10) * 2 +
-                       f"最近一期 {title} ({date}) 已过期。" + chr(10) +
-                       f"系统每日 20:05 自动巡检, 发布日当晚会自动送达链接。")
-            return 0
-        log(f"发现新帖! 处理 {link}")
+      last = (STATE / "last-post.txt").read_text(encoding="utf-8").strip() if (STATE / "last-post.txt").exists() else ""
+      if link == last:
+          log("无新帖, 结束")
+          # 状态邮件每天最多一封 (三重定时会一天跑三次)
+          sf = STATE / "last-status-notify.txt"
+          if not (sf.exists() and sf.read_text(encoding="utf-8").strip() == time.strftime("%Y-%m-%d")):
+              sf.write_text(time.strftime("%Y-%m-%d"), encoding="utf-8")
+              notify("BerryHub 今日无新帖, 系统正常",
+                     f"今天 BerryHub 没有发布新一期(它自己偶尔跳过, 如 11-21)。" + chr(10)*2 +
+                     f"最近一次成功收割: {(STATE / 'last-harvest.json').read_text(encoding='utf-8')[:200] if (STATE / 'last-harvest.json').exists() else '尚无'}" + chr(10) +
+                     f"系统每日 20:05 自动巡检, 无需任何操作。")
+          return 0
+      today_str = time.strftime("%Y-%m-%d")
+      yesterday = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
+      if date < yesterday:
+          # 最新帖已过期且今日无新帖 (跳更) → 静默归档 + 报平安, 不做无效解锁
+          log(f"最新帖 {date} 已过期且今日无新帖, 归档")
+          (STATE / "last-post.txt").write_text(link, encoding="utf-8")
+          sf = STATE / "last-status-notify.txt"
+          if not (sf.exists() and sf.read_text(encoding="utf-8").strip() == time.strftime("%Y-%m-%d")):
+              sf.write_text(time.strftime("%Y-%m-%d"), encoding="utf-8")
+              notify("BerryHub 今日无新帖, 系统正常",
+                     f"今天没有发布新一期(他们经常跳更)。" + chr(10) * 2 +
+                     f"最近一期 {title} ({date}) 已过期。" + chr(10) +
+                     f"系统每日 20:05 自动巡检, 发布日当晚会自动送达链接。")
+          return 0
+      log(f"发现新帖! 处理 {link}")
 
-        # 2) 频道链接 + 字段ID
-        channel = get_channel_url(pg, link)
-        if not channel:
-            raise RuntimeError("帖子页未找到 YouTube 频道链接")
-        log(f"频道: {channel}")
-        fid = pg.evaluate(
-            '() => { const i = document.querySelector("input[type=password]"); return i ? i.name : null }'
-        )
-        if not fid:
-            raise RuntimeError("未找到密码字段ID")
-        log(f"字段ID: {fid}")
+      # 2) 频道链接 + 字段ID
+      channel = get_channel_url(pg, link)
+      if not channel:
+          raise RuntimeError("帖子页未找到 YouTube 频道链接")
+      log(f"频道: {channel}")
+      fid = pg.evaluate(
+          '() => { const i = document.querySelector("input[type=password]"); return i ? i.name : null }'
+      )
+      if not fid:
+          raise RuntimeError("未找到密码字段ID")
+      log(f"字段ID: {fid}")
 
-        # 3) 视频候选 (等发布, 最多到 deadline)
-        video_cands = []
-        while time.time() < DEADLINE and not video_cands:
-            video_cands = resolve_video_candidates(channel)
-            if not video_cands:
-                log("视频未就绪, 5 分钟后重试")
-                time.sleep(300)
-        if not video_cands:
-            raise RuntimeError("deadline 前未取到视频")
-        log(f"视频候选: {video_cands}")
+      # 3) 视频候选 (等发布, 最多到 deadline)
+      video_cands = []
+      while time.time() < DEADLINE and not video_cands:
+          video_cands = resolve_video_candidates(channel)
+          if not video_cands:
+              log("视频未就绪, 5 分钟后重试")
+              time.sleep(300)
+      if not video_cands:
+          raise RuntimeError("deadline 前未取到视频")
+      log(f"视频候选: {video_cands}")
 
-        # 4/5) 逐候选下载+提密码, 首个出候选的胜出
-        all_cands = []
-        for vid in video_cands:
-            video_path, desc_path = download_video(vid)
-            if not video_path:
-                log(f"视频 {vid} 下载失败, 试下一个")
-                continue
-            desc = Path(desc_path).read_text(encoding="utf-8", errors="replace")
-            desc_cands = list(dict.fromkeys(re.findall(r"(\d{4,8})", desc)))[:3]
-            log(f"描述数字候选: {desc_cands}")
-            ocr_cands = ocr_password_candidates(video_path)
-            all_cands = list(dict.fromkeys(desc_cands + ocr_cands))
-            log(f"密码候选: {all_cands}")
-            if all_cands:
-                break
-        if not all_cands:
-            raise RuntimeError("OCR 未得到任何密码候选")
+      # 4/5) 逐候选下载+提密码, 首个出候选的胜出
+      all_cands = []
+      for vid in video_cands:
+          video_path, desc_path = download_video(vid)
+          if not video_path:
+              log(f"视频 {vid} 下载失败, 试下一个")
+              continue
+          desc = Path(desc_path).read_text(encoding="utf-8", errors="replace")
+          desc_cands = list(dict.fromkeys(re.findall(r"(\d{4,8})", desc)))[:3]
+          log(f"描述数字候选: {desc_cands}")
+          ocr_cands = ocr_password_candidates(video_path)
+          all_cands = list(dict.fromkeys(desc_cands + ocr_cands))
+          log(f"密码候选: {all_cands}")
+          if all_cands:
+              break
+      if not all_cands:
+          raise RuntimeError("OCR 未得到任何密码候选")
 
-        # 6) 解锁 (最多试 4 个候选)
-        sublink = None
-        for i, cand in enumerate(all_cands[:4]):
-            res = try_unlock(pg, link, fid, cand)
-            log(f"尝试密码 {cand}: isValid={res.get('isValid')} subLink={'有' if res.get('subLink') else '无'}")
-            if res.get("isValid") and res.get("subLink"):
-                sublink = res["subLink"]
-                break
-        if not sublink:
-            raise RuntimeError(f"全部候选被拒: {all_cands[:4]}")
+      # 6) 解锁 (最多试 4 个候选)
+      sublink = None
+      for i, cand in enumerate(all_cands[:4]):
+          res = try_unlock(pg, link, fid, cand)
+          log(f"尝试密码 {cand}: isValid={res.get('isValid')} subLink={'有' if res.get('subLink') else '无'}")
+          if res.get("isValid") and res.get("subLink"):
+              sublink = res["subLink"]
+              break
+      if not sublink:
+          raise RuntimeError(f"全部候选被拒: {all_cands[:4]}")
 
-        # 7) 拉订阅 + 测活
-        out_dir = WORK / "harvest"
-        uris, err = fetch_sub(sublink, out_dir)
-        n_alive = 0
-        if uris is None:
-            log(f"订阅API拒绝: {err}")
-        else:
-            log(f"节点数: {len(uris)}")
-            results, n_alive = test_nodes(uris, out_dir)
-            log(f"TCP 存活: {n_alive}/{len(uris)}")
+      # 7) 拉订阅 + 测活
+      out_dir = WORK / "harvest"
+      uris, err = fetch_sub(sublink, out_dir)
+      n_alive = 0
+      if uris is None:
+          log(f"订阅API拒绝: {err}")
+      else:
+          log(f"节点数: {len(uris)}")
+          results, n_alive = test_nodes(uris, out_dir)
+          log(f"TCP 存活: {n_alive}/{len(uris)}")
 
-        # 8) 邮件投递
-        exp_note = ""
-        m = re.search(r"(\d{4}) 年 (\d+) 月 (\d+) 日[^~]*?[~–]?\s*(\d+) 月 (\d+) 日", title)
-        subject = f"BerryHub 公益节点 {time.strftime('%m-%d')}: {n_alive}节点可用"
-        if uris is None:
-            body = (f"新帖已解锁, 但订阅链接 token 已失效(过期)。\n\n帖子: {title}\n链接: {link}\n"
-                    f"订阅: {sublink}\nAPI返回: {err}\n\n(可能是刷新时点太晚, 明天会自动重试新帖)")
-        else:
-            body = (f"今日 BerryHub 公益节点已收割:\n\n"
-                    f"帖子: {title}\n订阅链接(28小时内有效, 请尽快导入):\n{sublink}\n\n"
-                    f"节点总数: {len(uris)} | TCP存活: {n_alive}\n\n"
-                    f"导入方法: Shadowrocket/Clash 添加订阅 → 粘贴上方链接\n"
-                    f"注意: 请清理旧订阅, 频繁刷新失效订阅会触发封IP")
-        notify(subject, body)
+      # 8) 邮件投递
+      exp_note = ""
+      m = re.search(r"(\d{4}) 年 (\d+) 月 (\d+) 日[^~]*?[~–]?\s*(\d+) 月 (\d+) 日", title)
+      subject = f"BerryHub 公益节点 {time.strftime('%m-%d')}: {n_alive}节点可用"
+      if uris is None:
+          body = (f"新帖已解锁, 但订阅链接 token 已失效(过期)。\n\n帖子: {title}\n链接: {link}\n"
+                  f"订阅: {sublink}\nAPI返回: {err}\n\n(可能是刷新时点太晚, 明天会自动重试新帖)")
+      else:
+          body = (f"今日 BerryHub 公益节点已收割:\n\n"
+                  f"帖子: {title}\n订阅链接(28小时内有效, 请尽快导入):\n{sublink}\n\n"
+                  f"节点总数: {len(uris)} | TCP存活: {n_alive}\n\n"
+                  f"导入方法: Shadowrocket/Clash 添加订阅 → 粘贴上方链接\n"
+                  f"注意: 请清理旧订阅, 频繁刷新失效订阅会触发封IP")
+      notify(subject, body)
 
-        # 9) 状态落盘
-        (STATE / "last-post.txt").write_text(link, encoding="utf-8")
-        (STATE / "last-harvest.json").write_text(json.dumps({
-            "date": time.strftime("%F %T"), "post": link, "password": cand,
-            "sublink": sublink, "nodes": len(uris) if uris else 0, "alive": n_alive,
-        }, ensure_ascii=False), encoding="utf-8")
-        return 0
+      # 9) 状态落盘
+      (STATE / "last-post.txt").write_text(link, encoding="utf-8")
+      (STATE / "last-harvest.json").write_text(json.dumps({
+          "date": time.strftime("%F %T"), "post": link, "password": cand,
+          "sublink": sublink, "nodes": len(uris) if uris else 0, "alive": n_alive,
+      }, ensure_ascii=False), encoding="utf-8")
+      return 0
     except Exception as e:
         log(f"!! 失败: {e}")
         try:
