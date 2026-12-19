@@ -8,7 +8,7 @@
 
 环境变量:
   MAIL_AUTHCODE  QQ邮箱SMTP授权码 (未配置=跳过发信, 只落盘)
-  MAIL_TO        收件邮箱 (默认 719794448@qq.com)
+  MAIL_TO        收件邮箱 (默认 1460590568@qq.com)
   TEST_MODE      任意非空值 = 测试模式(不发邮件)
   CDP_PORT       Electron 调试端口 (默认 9223)
 
@@ -46,6 +46,14 @@ STATE.mkdir(exist_ok=True)
 WORK.mkdir(exist_ok=True)
 
 UA_SUB = "clash-verge/v2.0.0"
+MAX_ATTEMPTS = 3          # 每日定时次数 (三重 cron); 最后一次仍失败才发失败通知
+
+
+def bj_today():
+    """北京时间日期 YYYY-MM-DD (runner 为 UTC, 每日去重标记统一按北京时间)"""
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 8 * 3600))
+
+
 MAIL_TO = os.environ.get("MAIL_TO", "1460590568@qq.com")
 MAIL_AUTHCODE = os.environ.get("MAIL_AUTHCODE", "")
 BARK_KEY = os.environ.get("BARK_KEY", "")            # iPhone Bark 推送
@@ -706,6 +714,20 @@ def send_mail(subject, body, attach=None):
 # ─────────────────── 主流程 ───────────────────
 
 def main():
+    # 当日尝试计数 (北京时间): 三重定时里前两次失败静默等重试, 最后一次仍失败才发一封失败通知
+    attempt_n = 0
+    if not TEST_MODE:
+        af = STATE / "attempts.json"
+        try:
+            a = json.loads(af.read_text(encoding="utf-8"))
+        except Exception:
+            a = {}
+        if a.get("date") != bj_today():
+            a = {"date": bj_today(), "n": 0}
+        a["n"] = int(a.get("n", 0)) + 1
+        attempt_n = a["n"]
+        af.write_text(json.dumps(a, ensure_ascii=False), encoding="utf-8")
+        log(f"当日第 {attempt_n} 次尝试 ({bj_today()} 北京时间)")
     sstp_proc = None
     if os.name != "nt" and sys.platform != "darwin":
         sstp_proc = dial_sstp_and_route()
@@ -772,31 +794,27 @@ def main():
       link, title, date = latest["link"], latest["title"]["rendered"], latest["date"]
       log(f"最新帖: {title} ({date})")
 
+      # 同一帖子已成功收割并投递过 → 静默退出 (防三重定时/并发重复发信)
+      try:
+          lh = json.loads((STATE / "last-harvest.json").read_text(encoding="utf-8")) if (STATE / "last-harvest.json").exists() else {}
+      except Exception:
+          lh = {}
+      if lh.get("post") == link and lh.get("sublink"):
+          (STATE / "last-post.txt").write_text(link, encoding="utf-8")
+          log("该帖已收割并投递过, 静默退出")
+          return 0
+
       last = (STATE / "last-post.txt").read_text(encoding="utf-8").strip() if (STATE / "last-post.txt").exists() else ""
       if link == last:
-          log("无新帖, 结束")
-          # 状态邮件每天最多一封 (三重定时会一天跑三次)
-          sf = STATE / "last-status-notify.txt"
-          if not (sf.exists() and sf.read_text(encoding="utf-8").strip() == time.strftime("%Y-%m-%d")):
-              sf.write_text(time.strftime("%Y-%m-%d"), encoding="utf-8")
-              notify("BerryHub 今日无新帖, 系统正常",
-                     f"今天 BerryHub 没有发布新一期(它自己偶尔跳过, 如 11-21)。" + chr(10)*2 +
-                     f"最近一次成功收割: {(STATE / 'last-harvest.json').read_text(encoding='utf-8')[:200] if (STATE / 'last-harvest.json').exists() else '尚无'}" + chr(10) +
-                     f"系统每日 20:05 自动巡检, 无需任何操作。")
+          # 无新帖: 静默退出, 不发"报平安"邮件 (每天最多一封收割邮件)
+          log("无新帖, 静默结束")
           return 0
-      today_str = time.strftime("%Y-%m-%d")
-      yesterday = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
+      today_str = bj_today()
+      yesterday = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 8 * 3600 - 86400))
       if date < yesterday:
-          # 最新帖已过期且今日无新帖 (跳更) → 静默归档 + 报平安, 不做无效解锁
-          log(f"最新帖 {date} 已过期且今日无新帖, 归档")
+          # 最新帖已过期且今日无新帖 (跳更) → 静默归档, 不做无效解锁
+          log(f"最新帖 {date} 已过期且今日无新帖, 静默归档")
           (STATE / "last-post.txt").write_text(link, encoding="utf-8")
-          sf = STATE / "last-status-notify.txt"
-          if not (sf.exists() and sf.read_text(encoding="utf-8").strip() == time.strftime("%Y-%m-%d")):
-              sf.write_text(time.strftime("%Y-%m-%d"), encoding="utf-8")
-              notify("BerryHub 今日无新帖, 系统正常",
-                     f"今天没有发布新一期(他们经常跳更)。" + chr(10) * 2 +
-                     f"最近一期 {title} ({date}) 已过期。" + chr(10) +
-                     f"系统每日 20:05 自动巡检, 发布日当晚会自动送达链接。")
           return 0
       log(f"发现新帖! 处理 {link}")
 
@@ -866,7 +884,7 @@ def main():
       # 8) 邮件投递
       exp_note = ""
       m = re.search(r"(\d{4}) 年 (\d+) 月 (\d+) 日[^~]*?[~–]?\s*(\d+) 月 (\d+) 日", title)
-      subject = f"BerryHub 公益节点 {time.strftime('%m-%d')}: {n_alive}节点可用"
+      subject = f"BerryHub 公益节点 {time.strftime('%m-%d', time.gmtime(time.time() + 8 * 3600))}: {n_alive}节点可用"
       if uris is None:
           body = (f"新帖已解锁, 但订阅链接 token 已失效(过期)。\n\n帖子: {title}\n链接: {link}\n"
                   f"订阅: {sublink}\nAPI返回: {err}\n\n(可能是刷新时点太晚, 明天会自动重试新帖)")
@@ -877,6 +895,7 @@ def main():
                   f"导入方法: Shadowrocket/Clash 添加订阅 → 粘贴上方链接\n"
                   f"注意: 请清理旧订阅, 频繁刷新失效订阅会触发封IP")
       notify(subject, body)
+      (STATE / "last-mail-date.txt").write_text(bj_today(), encoding="utf-8")
 
       # 9) 状态落盘
       (STATE / "last-post.txt").write_text(link, encoding="utf-8")
@@ -891,22 +910,30 @@ def main():
             traceback.print_exc()
         except Exception:
             pass
-        # 失败通知每天最多一封 (三重定时一天可能跑三次)
+        # 每日邮件预算: 每天最多一封
+        # - 今日已成功投递过 → 不再发失败通知
+        # - 三重定时: 前两次失败静默等重试, 第 3 次(最后一次)仍失败才发一封失败通知
+        today_str = bj_today()
+        mailmark = STATE / "last-mail-date.txt"
         failmark = STATE / "last-fail-notify.txt"
-        statusmark = STATE / "last-status-notify.txt"
-        today_str = time.strftime("%Y-%m-%d")
-        if (failmark.exists() and failmark.read_text(encoding="utf-8").strip() == today_str) or            (statusmark.exists() and statusmark.read_text(encoding="utf-8").strip() == today_str):
+        if mailmark.exists() and mailmark.read_text(encoding="utf-8").strip() == today_str:
+            log("(今日已成功投递过, 失败通知跳过)")
+            return 1
+        if failmark.exists() and failmark.read_text(encoding="utf-8").strip() == today_str:
             log("(今日失败通知已发过, 跳过)")
+            return 1
+        if not TEST_MODE and attempt_n and attempt_n < MAX_ATTEMPTS:
+            log(f"(第 {attempt_n}/{MAX_ATTEMPTS} 次尝试失败, 留待下次重试, 暂不发失败邮件)")
             return 1
         failmark.write_text(today_str, encoding="utf-8")
         try:
+            bj_now = time.strftime("%m-%d %H:%M", time.gmtime(time.time() + 8 * 3600))
             if "雷池未放行" in str(e) or "未就绪" in str(e):
-                notify("BerryHub 巡检受阻(防火墙), 明晚自动重试",
-                       f"今晚自动巡检被 BerryHub 的防火墙(雷池)拦截, 暂时无法检查是否有新帖。" + chr(10)*2 +
-                       f"已知情况: BerryHub 最近几日未发布新帖(最新一期 11-26 已过期), 暂无可送达的链接。" + chr(10) +
-                       f"系统明晚 20:05 自动重试; 通行会话建立后将恢复正常投递。无需任何操作。")
+                notify(f"BerryHub 巡检受阻(防火墙) {bj_now}",
+                       f"今日自动巡检被 BerryHub 的防火墙(雷池)拦截, 暂时无法检查是否有新帖。" + chr(10)*2 +
+                       f"系统明天会自动重试; 如果持续受阻会再发信提醒。无需任何操作。")
             else:
-                notify(f"BerryHub 收割失败 {time.strftime('%m-%d %H:%M')}",
+                notify(f"BerryHub 收割失败 {bj_now}",
                        f"失败原因: {e}\n\n详见 Actions 日志。")
         except Exception as me:
             log(f"(失败邮件也发不出: {me})")

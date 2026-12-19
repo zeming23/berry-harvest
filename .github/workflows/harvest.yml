@@ -19,6 +19,10 @@ on:
         default: ''
 permissions:
   contents: write
+# 同一时刻只允许一个收割任务在跑 (GitHub 定时会漂移, 多个 run 重叠会重复收割/重复发信)
+concurrency:
+  group: berry-harvest
+  cancel-in-progress: false
 jobs:
   harvest:
     runs-on: macos-latest
@@ -62,6 +66,8 @@ jobs:
         run: curl -s --max-time 10 https://api.ipify.org && echo
 
       - name: Run harvest
+        id: harvest
+        continue-on-error: true
         env:
           MAIL_AUTHCODE: ${{ secrets.MAIL_AUTHCODE }}
           MAIL_TO: '1460590568@qq.com'
@@ -86,9 +92,9 @@ jobs:
         if: always()
         run: |
           git config user.name "berry-bot"
-          git config user.email "719794448@qq.com"
+          git config user.email "1460590568@qq.com"
           mkdir -p state
-          echo "harvest $(date -u '+%F %T') exit=$?" >> state/heartbeat.txt
+          echo "harvest $(date -u '+%F %T') outcome=${{ steps.harvest.outcome }}" >> state/heartbeat.txt
           tail -20 state/heartbeat.txt > state/heartbeat.tmp && mv state/heartbeat.tmp state/heartbeat.txt
           git add state/
           git diff --cached --quiet || git commit -m "state update $(date -u '+%F')"
