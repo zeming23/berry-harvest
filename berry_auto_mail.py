@@ -11,6 +11,7 @@
   MAIL_TO        收件邮箱 (默认 1460590568@qq.com)
   TEST_MODE      任意非空值 = 测试模式(不发邮件)
   CDP_PORT       Electron 调试端口 (默认 9223)
+  EGRESS_PROXY   可选通用出口代理 (逗号分隔多条 socks5/http/https; 不设=直连, 不依赖任何第三方账号)
 
 协议要点 (2026-11-22 实测破解, 详见 workspace REGISTRY.md 第十二节):
   - 帖子列表: GET /wp-json/wp/v2/posts (每日 20:00 发布, 有效期 28h)
@@ -150,14 +151,28 @@ def dial_sstp_and_route(domain="berryhub.org"):
 
 # ─────────────────── Electron / CDP ───────────────────
 
-def warp_proxy_available(port=40000):
-    """WARP 代理可用性探测 (socks5 ping 不握手, 只看端口)"""
-    try:
-        s = socket.create_connection(("127.0.0.1", port), timeout=3)
-        s.close()
-        return True
-    except Exception:
-        return False
+def egress_proxies():
+    """通用出口代理列表 (环境变量 EGRESS_PROXY, 逗号分隔, 支持 socks5/http/https)。
+    未配置时返回空列表 → 全流程直连, 不依赖任何第三方账号或客户端。"""
+    raw = os.environ.get("EGRESS_PROXY", "").strip()
+    if not raw:
+        return []
+    seen, out = set(), []
+    for item in raw.replace(";", ",").split(","):
+        p = item.strip().rstrip("/")
+        if p and p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def proxy_env(proxy, base_env=None):
+    """生成带代理的环境变量 (http/https/all 全部指向同一出口)"""
+    env = dict(base_env if base_env is not None else os.environ)
+    env["HTTPS_PROXY"] = proxy
+    env["HTTP_PROXY"] = proxy
+    env["ALL_PROXY"] = proxy
+    return env
 
 
 def kill_tree(proc):
@@ -190,16 +205,18 @@ def start_electron(start_url="https://berryhub.org/", force_no_proxy=False, wait
         (WORK / "session-ready.json").unlink(missing_ok=True)
     if not is_mac:  # macOS 真机用原生 UA/真 GPU, 不做任何伪装
         env["ELECTRON_UA"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.130 Safari/537.36"
+    proxies = egress_proxies()
     if force_no_proxy:
-        log("Electron 直连 berryhub (强制, WARP 已降级)")
+        log("Electron 直连 berryhub (强制, 跳过配置出口)")
     elif SSTP_STATE["active"] and SSTP_STATE["pin_ip"]:
         env["ELECTRON_RESOLVER_MAP"] = f"MAP berryhub.org {SSTP_STATE['pin_ip']}"
         log(f"Electron 直连(经住宅路由) berryhub → {SSTP_STATE['pin_ip']}")
-    elif warp_proxy_available():
-        env["ELECTRON_PROXY"] = "socks5://127.0.0.1:40000"
-        log("Electron 经 WARP socks5 代理访问 berryhub (池IP不接触berryhub)")
+    elif proxies:
+        chosen = proxies[0]
+        env["ELECTRON_PROXY"] = chosen
+        log(f"Electron 经配置出口访问 berryhub: {chosen.split('@')[-1]}")
     else:
-        log("WARP 代理不可用, Electron 直连 berryhub")
+        log("未配置 EGRESS_PROXY, Electron 直连 berryhub")
     errlog = open(WORK / "electron-stderr.log", "w", encoding="utf-8")
     if is_win:
         proc = subprocess.Popen([str(electron), str(BASE / "electron-main.js"), start_url],
@@ -422,7 +439,7 @@ def resolve_video_candidates(channel_url):
 
 def download_video(vid):
     """下载视频并取描述。云端 GitHub 数据中心 IP 直连 YouTube 会触发机器人验证,
-    故优先走 WARP socks5 (与 Electron 同一出口), 失败再回退直连。"""
+    故优先走已配置出口 (与 Electron 同一出口), 失败再回退直连。"""
     out_t = str(WORK / "video.mp4")
     desc_t = str(WORK / "video.description")
     url = f"https://www.youtube.com/watch?v={vid}"
@@ -430,10 +447,8 @@ def download_video(vid):
     envs = []
     clean_env = {k: v for k, v in os.environ.items()
                  if k.lower() not in ("https_proxy", "http_proxy", "all_proxy")}
-    if warp_proxy_available():
-        envs.append(("WARP", {**clean_env,
-                              "HTTPS_PROXY": "socks5://127.0.0.1:40000",
-                              "HTTP_PROXY": "socks5://127.0.0.1:40000"}))
+    for i, proxy in enumerate(egress_proxies(), 1):
+        envs.append((f"出口{i}", proxy_env(proxy, clean_env)))
     envs.append(("直连", clean_env))
     # 多个 YouTube 客户端: GitHub 数据中心 IP 对不同客户端的风控不同
     clients = ["tv_embedded", "android_vr", "web_safari", "mweb", "web"]
@@ -580,17 +595,15 @@ def parse_subscription(text):
 
 
 def fetch_sub(sublink, out_dir):
-    """curl 拉订阅 (app UA + 多出口回退: CF 挑战页时换 WARP)"""
+    """curl 拉订阅 (app UA + 多出口回退: 挑战页时换下一出口)"""
     out_dir.mkdir(exist_ok=True)
     raw_p = out_dir / "raw.txt"
     raw = ""
     clean_env = {k: v for k, v in os.environ.items()
                  if k.lower() not in ("https_proxy", "http_proxy", "all_proxy")}
-    routes = [("直连", clean_env)]
-    if warp_proxy_available():
-        routes.insert(0, ("WARP", {**clean_env,
-                                   "HTTPS_PROXY": "socks5://127.0.0.1:40000",
-                                   "HTTP_PROXY": "socks5://127.0.0.1:40000"}))
+    routes = [(f"出口{i}", proxy_env(proxy, clean_env))
+              for i, proxy in enumerate(egress_proxies(), 1)]
+    routes.append(("直连", clean_env))
     for tag, env in routes:
         subprocess.run(["curl", "-s", "--max-time", "40", "-A", UA_SUB,
                         sublink, "-o", str(raw_p)], timeout=60, env=env)
@@ -745,7 +758,7 @@ def main():
     try:
       # 两次全新会话尝试 (雷池判定有随机性, 每次新会话是一次独立机会)
       for gate_attempt in range(2):
-        force_no_proxy = gate_attempt == 1  # 第2次强制直连 (第1次有WARP走WARP)
+        force_no_proxy = gate_attempt == 1  # 第2次强制直连 (第1次优先走配置出口)
         proc = start_electron(start_url, force_no_proxy=force_no_proxy)
         for ci in range(3):
             try:
