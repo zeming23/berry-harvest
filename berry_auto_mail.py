@@ -406,8 +406,8 @@ def get_channel_url(pg, post_url):
         pg.goto(post_url, timeout=40000)
     except Exception as e:
         log(f"帖子页导航异常(继续兜底): {str(e)[:80]}")
-    # 1) 最多等 12s, 等 Elementor 页面把 YouTube 按钮渲染出来
-    for _ in range(12):
+    # 1) 最多等 3s, 等 Elementor 页面把 YouTube 按钮渲染出来 (慢则走 REST 兜底)
+    for _ in range(3):
         try:
             ch = pg.evaluate(
                 '() => { const a = [...document.querySelectorAll("a")].find(a => /youtube/i.test(a.href)); return a ? a.href : null }'
@@ -867,6 +867,15 @@ def main():
       fid = pg.evaluate(
           '() => { const i = document.querySelector("input[type=password]"); return i ? i.name : null }'
       )
+      if not fid:
+          # 帖子页 DOM 未渲染时, 同源 REST API 兜底 (PPW 密码字段名即帖子 ID)
+          try:
+              fid = pg.evaluate(
+                  'async () => { const r = await fetch("/wp-json/wp/v2/posts?per_page=1&orderby=date&order=desc", {credentials:"include"});'
+                  ' if(!r.ok) return null; const j = await r.json(); return j[0] ? String(j[0].id) : null }'
+              )
+          except Exception as e:
+              log(f"REST API 取密码字段ID失败: {str(e)[:80]}")
       if not fid:
           raise RuntimeError("未找到密码字段ID")
       log(f"字段ID: {fid}")
