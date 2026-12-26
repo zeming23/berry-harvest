@@ -899,9 +899,74 @@ def run_probe():
     return 0
 
 
+def probe_form_post(pg, fid, pw="0000", wait_s=45):
+    """顶层表单 POST: 让 CF 挑战页 HTML 在浏览器里真正执行 JS 自动通关"""
+    fields = {
+        f"fields[{fid}]": pw, "g-recaptcha-response": "", "area": "0",
+        "pss": pw, "idx": "0", "page": "1", "formType": "", "metaKey": "",
+    }
+    pg.evaluate(
+        """([action, fields]) => {
+            const f = document.createElement('form');
+            f.id = 'probe-pp-form'; f.method = 'POST'; f.action = action;
+            for (const [k, v] of Object.entries(fields)) {
+                const i = document.createElement('input');
+                i.type = 'hidden'; i.name = k; i.value = v;
+                f.appendChild(i);
+            }
+            document.body.appendChild(f);
+            f.submit();
+        }""",
+        [f"/wp-json/wppp/v1/check-content-password/{fid}", fields],
+    )
+    for s in range(0, wait_s, 5):
+        time.sleep(5)
+        try:
+            txt = (pg.evaluate("document.body.innerText") or "").replace("\n", " ")[:220]
+            cks = [c["name"] for c in pg.context.cookies("https://berryhub.org")]
+            log(f"  [表单POST {s+5}s] url={pg.url[-70:]} title={pg.title()!r} cookies={cks} body={txt!r}")
+            if "Just a moment" not in (pg.title() or "") and txt.strip().startswith("{"):
+                return {"ok": True, "body": txt}
+        except Exception as e:
+            log(f"  [表单POST {s+5}s] 读取异常: {str(e)[:100]}")
+    return {"ok": False}
+
+
+def run_probe2():
+    """TEST_MODE=probe2: 顶层表单 POST + Cloudflare Managed Challenge 自动通关"""
+    log("=== PROBE2 模式: 顶层表单 POST 挑战测试 ===")
+    for tag, no_proxy in [("WARP", False), ("直连", True)]:
+        proc = pw = None
+        try:
+            proc = start_electron("https://berryhub.org/", force_no_proxy=no_proxy)
+            pw, browser, ctx, pg = connect_page(rebrowser=True)
+            pg.goto("https://berryhub.org/", timeout=40000)
+            wait_berryhub_ready(pg, tries=60)
+            r = api_posts(pg)
+            fid = str(r["j"][0]["id"])
+            log(f"[{tag}] fid={fid} cookies={[c['name'] for c in ctx.cookies('https://berryhub.org')]}")
+            res = probe_form_post(pg, fid)
+            log(f"[{tag}] 顶层表单结果: {res}")
+        except Exception as e:
+            log(f"[{tag}] 异常: {str(e)[:160]}")
+        finally:
+            try:
+                if pw: pw.stop()
+            except Exception:
+                pass
+            try:
+                if proc: kill_tree(proc)
+            except Exception:
+                pass
+            time.sleep(3)
+    return 0
+
+
 def main():
     if os.environ.get("TEST_MODE") == "probe":
         return run_probe()
+    if os.environ.get("TEST_MODE") == "probe2":
+        return run_probe2()
     # 当日尝试计数 (北京时间): 三重定时里前两次失败静默等重试, 最后一次仍失败才发一封失败通知
     attempt_n = 0
     if not TEST_MODE:
