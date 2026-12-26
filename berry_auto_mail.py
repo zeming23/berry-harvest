@@ -183,6 +183,36 @@ def proxy_env(proxy, base_env=None):
     return env
 
 
+def rotate_warp():
+    """轮换本地匿名 WARP 出口 IP (warp-cli 重连), 返回新出口 IP 或 None。
+    用于解锁接口偶发 CF 403 挑战时自动换出口重试。"""
+    import shutil
+    wcli = shutil.which("warp-cli") or "/usr/local/bin/warp-cli"
+    if not os.path.exists(wcli):
+        return None
+    for cmd in ("disconnect", "connect"):
+        try:
+            subprocess.run([wcli, "--accept-tos", cmd], capture_output=True, timeout=30)
+        except Exception as e:
+            log(f"warp-cli {cmd} 异常: {str(e)[:60]}")
+            return None
+        time.sleep(3)
+    for _ in range(15):
+        if egress_proxies():
+            try:
+                r = subprocess.run(
+                    ["curl", "-s", "--max-time", "8", "-x", "socks5://127.0.0.1:40000", "https://api.ipify.org"],
+                    capture_output=True, text=True, timeout=12,
+                )
+                ip = r.stdout.strip()
+                if ip and "." in ip:
+                    return ip
+            except Exception:
+                pass
+        time.sleep(1)
+    return None
+
+
 def kill_tree(proc):
     """杀掉整个进程树 (xvfb-run/electron)"""
     try:
@@ -932,13 +962,48 @@ def main():
       if not all_cands:
           raise RuntimeError("OCR 未得到任何密码候选")
 
-      # 6) 解锁 (最多试 4 个候选)
+      # 6) 解锁 (最多试 4 个候选 × 3 次出口轮换: 遇 CF 403 挑战自动换 WARP IP 重开会话)
       sublink = None
       for i, cand in enumerate(all_cands[:4]):
-          res = try_unlock(pg, link, fid, cand)
-          log(f"尝试密码 {cand}: isValid={res.get('isValid')} subLink={'有' if res.get('subLink') else '无'}")
-          if res.get("isValid") and res.get("subLink"):
-              sublink = res["subLink"]
+          for rot in range(3):
+              res = try_unlock(pg, link, fid, cand) or {}
+              challenged = bool(res.get("raw") and "Just a moment" in res.get("raw", ""))
+              log(f"尝试密码 {cand}(出口轮换 {rot+1}/3): isValid={res.get('isValid')} subLink={'有' if res.get('subLink') else '无'}"
+                  + (" [CF 403]" if challenged else ""))
+              if res.get("isValid") and res.get("subLink"):
+                  sublink = res["subLink"]
+                  break
+              if not challenged or rot == 2:
+                  break
+              new_ip = rotate_warp()
+              if not new_ip:
+                  log("WARP 轮换不可用, 停止重试")
+                  break
+              log(f"解锁遇 CF 403, 轮换出口 → {new_ip}, 重启会话重试")
+              try:
+                  kill_tree(proc)
+              except Exception:
+                  pass
+              try:
+                  pw.stop()
+              except Exception:
+                  pass
+              try:
+                  proc = start_electron("https://berryhub.org/", force_no_proxy=False)
+                  for ci in range(3):
+                      try:
+                          pw, browser, ctx, pg = connect_page()
+                          break
+                      except Exception:
+                          time.sleep(3)
+                  else:
+                      raise RuntimeError("轮换后 CDP 连接失败")
+                  pg.goto("https://berryhub.org/", timeout=40000)
+                  wait_berryhub_ready(pg)
+                  log("轮换后已重新过墙")
+              except Exception as e:
+                  log(f"轮换后重开会话失败: {str(e)[:80]}")
+          if sublink:
               break
       if not sublink:
           raise RuntimeError(f"全部候选被拒: {all_cands[:4]}")
