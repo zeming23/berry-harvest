@@ -988,6 +988,7 @@ def main():
                   pw.stop()
               except Exception:
                   pass
+              time.sleep(3)  # 等旧进程 CDP 端口 9223 完全释放, 否则新 Electron 起不来
               try:
                   proc = start_electron("https://berryhub.org/", force_no_proxy=False)
                   for ci in range(3):
@@ -1002,7 +1003,7 @@ def main():
                   wait_berryhub_ready(pg)
                   log("轮换后已重新过墙")
               except Exception as e:
-                  log(f"轮换后重开会话失败: {str(e)[:80]}")
+                  raise RuntimeError(f"轮换后重开会话失败: {str(e)[:80]}")
           if sublink:
               break
       if not sublink:
