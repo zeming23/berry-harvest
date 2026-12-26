@@ -24,6 +24,7 @@
 """
 import base64
 import email.utils
+import html
 import json
 import os
 import random
@@ -400,12 +401,39 @@ def api_posts(pg):
 # ─────────────────── 密码提取 (OCR) ───────────────────
 
 def get_channel_url(pg, post_url):
-    """从帖子页找 YouTube 频道链接"""
-    pg.goto(post_url, timeout=40000)
-    time.sleep(3)
-    return pg.evaluate(
-        '() => { const a = [...document.querySelectorAll("a")].find(a => /youtube/i.test(a.href)); return a ? a.href : null }'
-    )
+    """从帖子页找 YouTube 频道链接 (DOM 等待 → 同源 REST API → 固定频道兜底)"""
+    try:
+        pg.goto(post_url, timeout=40000)
+    except Exception as e:
+        log(f"帖子页导航异常(继续兜底): {str(e)[:80]}")
+    # 1) 最多等 12s, 等 Elementor 页面把 YouTube 按钮渲染出来
+    for _ in range(12):
+        try:
+            ch = pg.evaluate(
+                '() => { const a = [...document.querySelectorAll("a")].find(a => /youtube/i.test(a.href)); return a ? a.href : null }'
+            )
+        except Exception:
+            ch = None
+        if ch:
+            return ch
+        time.sleep(1)
+    # 2) 同源 REST API 兜底 (带通行 cookie, 与页面同一出口)
+    try:
+        rendered = pg.evaluate(
+            'async () => { const r = await fetch("/wp-json/wp/v2/posts?per_page=1&orderby=date&order=desc", {credentials:"include"});'
+            ' if(!r.ok) return null; const j = await r.json();'
+            ' return j[0] && j[0].content && j[0].content.rendered ? j[0].content.rendered : null }'
+        )
+        if rendered:
+            m = re.search(r'https?://[^"\'<>\s]*youtube\.com/[^"\'<>\s]*', rendered.replace("\\/", "/"), re.I)
+            if m:
+                log("经 REST API 兜底找到频道链接")
+                return html.unescape(m.group(0))
+    except Exception as e:
+        log(f"REST API 兜底失败: {str(e)[:80]}")
+    # 3) BerryHub 官方频道固定兜底
+    log("使用已知 BerryHub 频道兜底")
+    return "https://www.youtube.com/channel/UCbM9Y2VJSr_VGVb7pMXpU-w"
 
 
 def latest_video_via_ytdlp(channel_url):
