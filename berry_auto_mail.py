@@ -572,11 +572,12 @@ def ocr_password_candidates(video_path):
 # ─────────────────── 解锁 / 拉订阅 ───────────────────
 
 def try_unlock(pg, post_url, fid, pw):
-    """真人式解锁: 走真实表单(可信键入+可信点击), 失败才退回 fetch POST"""
-    pg.goto(post_url, timeout=40000)
-    time.sleep(random.uniform(2.5, 4))
+    """真人式解锁: 优先真实表单, 帖子页未渲染则退回同源 fetch POST"""
     try:
+        pg.goto(post_url, timeout=40000)
         inp = pg.locator('input[type="password"]').first
+        inp.wait_for(state="visible", timeout=6000)  # 表单没渲染就快速退回, 不空等 30s
+        time.sleep(random.uniform(0.3, 0.8))
         inp.click()  # 可信点击聚焦
         time.sleep(random.uniform(0.3, 0.8))
         human_type(pg, pw)
@@ -594,12 +595,23 @@ def try_unlock(pg, post_url, fid, pw):
                 return {"isValid": True, "subLink": m.group(0)}
     except Exception as e:
         log(f"真人表单解锁异常(转 fetch): {str(e)[:80]}")
-    # fetch POST 兜底
+    # fetch POST 兜底: 回到已过墙的首页上下文, 避免帖子页错位/挑战
+    try:
+        pg.goto("https://berryhub.org/", timeout=40000)
+    except Exception:
+        pass
     body = f"fields%5B{fid}%5D={pw}&g-recaptcha-response=&area=0&pss={pw}&idx=0&page=1&formType=&metaKey="
-    return pg.evaluate(
-        'async ([body, fid]) => { const r = await fetch("/wp-json/wppp/v1/check-content-password/" + fid, {method:"POST", headers:{"Content-Type":"application/x-www-form-urlencoded; charset=UTF-8"}, body, credentials:"include"}); const j = await r.json(); const m = (j.content||"").match(/https:\\/\\/express-free[^"<\\s]+/); return {isValid: j.isValid, subLink: m ? m[0] : null} }',
+    res = pg.evaluate(
+        'async ([body, fid]) => { const r = await fetch("/wp-json/wppp/v1/check-content-password/" + fid,'
+        ' {method:"POST", headers:{"Content-Type":"application/x-www-form-urlencoded; charset=UTF-8"}, body, credentials:"include"});'
+        ' const t = await r.text(); let j; try { j = JSON.parse(t); } catch(e) { return {isValid:false, status:r.status, raw:t.slice(0,160)}; }'
+        ' const m = (j.content||"").match(/https:\\/\\/express-free[^"<\\s]+/);'
+        ' return {isValid: j.isValid, subLink: m ? m[0] : null, status: r.status} }',
         [body, fid],
     )
+    if res and res.get("raw"):
+        log(f"解锁接口非 JSON 响应: status={res.get('status')} raw={res.get('raw')[:120]!r}")
+    return res
 
 
 def parse_subscription(text):
