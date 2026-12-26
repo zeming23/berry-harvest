@@ -11,7 +11,7 @@
   MAIL_TO        收件邮箱 (默认 1460590568@qq.com)
   TEST_MODE      任意非空值 = 测试模式(不发邮件)
   CDP_PORT       Electron 调试端口 (默认 9223)
-  EGRESS_PROXY   可选通用出口代理 (逗号分隔多条 socks5/http/https; 不设=直连, 不依赖任何第三方账号)
+  EGRESS_PROXY   可选通用出口代理 (逗号分隔多条 socks5/http/https; 不设=自动探测本地匿名 WARP 出口, 未就绪则直连; 可覆盖为任意非 CF 代理)
 
 协议要点 (2026-11-22 实测破解, 详见 workspace REGISTRY.md 第十二节):
   - 帖子列表: GET /wp-json/wp/v2/posts (每日 20:00 发布, 有效期 28h)
@@ -154,16 +154,23 @@ def dial_sstp_and_route(domain="berryhub.org"):
 
 def egress_proxies():
     """通用出口代理列表 (环境变量 EGRESS_PROXY, 逗号分隔, 支持 socks5/http/https)。
-    未配置时返回空列表 → 全流程直连, 不依赖任何第三方账号或客户端。"""
-    raw = os.environ.get("EGRESS_PROXY", "").strip()
-    if not raw:
-        return []
+    未配置时自动探测本地匿名 WARP socks5 出口 (不依赖 Cloudflare 账号);
+    若端口不可用则跳过 → 全流程直连。EGRESS_PROXY 可随时覆盖为任意非 CF 代理。"""
+    raw = os.environ.get("EGRESS_PROXY", "").strip() or "socks5://127.0.0.1:40000"
     seen, out = set(), []
     for item in raw.replace(";", ",").split(","):
         p = item.strip().rstrip("/")
-        if p and p not in seen:
-            seen.add(p)
-            out.append(p)
+        if not p or p in seen:
+            continue
+        m = re.match(r"^(?:socks5h?|https?)://127\.0\.0\.1:(\d+)(?:/|$)", p, re.I)
+        if m:
+            try:
+                s = socket.create_connection(("127.0.0.1", int(m.group(1))), timeout=2)
+                s.close()
+            except Exception:
+                continue  # 本地代理未就绪, 自动回退下一出口/直连
+        seen.add(p)
+        out.append(p)
     return out
 
 
@@ -217,7 +224,7 @@ def start_electron(start_url="https://berryhub.org/", force_no_proxy=False, wait
         env["ELECTRON_PROXY"] = chosen
         log(f"Electron 经配置出口访问 berryhub: {chosen.split('@')[-1]}")
     else:
-        log("未配置 EGRESS_PROXY, Electron 直连 berryhub")
+        log("无可用出口代理, Electron 直连 berryhub")
     errlog = open(WORK / "electron-stderr.log", "w", encoding="utf-8")
     if is_win:
         proc = subprocess.Popen([str(electron), str(BASE / "electron-main.js"), start_url],
