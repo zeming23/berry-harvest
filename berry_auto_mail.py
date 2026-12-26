@@ -795,10 +795,14 @@ def main():
     # 2026-12-06: 支持完全不依赖 ZCode 会话 cookie 的运行模式。
     # 雷池真正探测的是 DevTools 调试器连接, ready-file 机制已让主进程独立过墙;
     # 设 FORCE_NO_COOKIE=1 时忽略存档 cookie, 验证纯 Electron 会话能否过墙。
-    force_no_cookie = bool(os.environ.get("FORCE_NO_COOKIE"))
+    # cf_clearance 绑定出口 IP: 动态出口 (如 WARP) 每次运行 IP 都变, 复用旧 cookie
+    # 会让帖子页导航和解锁 POST 收到 403 挑战页。因此走动态出口时重新过墙取新 cookie。
+    proxy_active = bool(egress_proxies())
+    force_no_cookie = bool(os.environ.get("FORCE_NO_COOKIE")) or proxy_active
     have_cookies = cookies_f.exists() and not force_no_cookie
     if force_no_cookie:
-        log("FORCE_NO_COOKIE=1: 忽略存档 cookie, 走纯 Electron 会话过墙")
+        reason = "FORCE_NO_COOKIE=1" if os.environ.get("FORCE_NO_COOKIE") else "动态出口 IP 变化"
+        log(f"忽略存档 cookie ({reason}), 走纯 Electron 会话过墙取当前出口的新 cookie")
     start_url = "about:blank" if have_cookies else "https://berryhub.org/"
     proc = pw = browser = ctx = pg = None
     gate_passed = False
