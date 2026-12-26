@@ -369,8 +369,20 @@ try {
 """
 
 
-def connect_page():
-    from playwright.sync_api import sync_playwright
+def connect_page(rebrowser=False):
+    """连接 Electron CDP。rebrowser=True 时用 rebrowser-playwright 修补
+    Runtime.enable 侧信道泄露 (Cloudflare Turnstile 的 CDP 检测点)。"""
+    if rebrowser:
+        try:
+            from rebrowser_playwright.sync_api import sync_playwright
+        except ImportError:
+            log("安装 rebrowser-playwright (修补 CDP Runtime.enable 泄露)...")
+            subprocess.run([sys.executable, "-m", "pip", "install", "--quiet",
+                            "rebrowser-playwright"], check=True, timeout=240)
+            from rebrowser_playwright.sync_api import sync_playwright
+        os.environ.setdefault("REBROWSER_PATCHES_RUNTIME_FIX_MODE", "addBinding")
+    else:
+        from playwright.sync_api import sync_playwright
     pw = sync_playwright().start()
     browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{CDP_PORT}")
     ctx = browser.contexts[0]
@@ -829,7 +841,67 @@ def send_mail(subject, body, attach=None):
 
 # ─────────────────── 主流程 ───────────────────
 
+def probe_post(pg, fid, pw="0000"):
+    """快速探测解锁接口的 WAF 响应 (错误密码, 只关心 JSON vs 403 挑战页)"""
+    body = f"fields%5B{fid}%5D={pw}&g-recaptcha-response=&area=0&pss={pw}&idx=0&page=1&formType=&metaKey="
+    return pg.evaluate(
+        'async ([body, fid]) => { const r = await fetch("/wp-json/wppp/v1/check-content-password/" + fid,'
+        ' {method:"POST", headers:{"Content-Type":"application/x-www-form-urlencoded; charset=UTF-8"}, body, credentials:"include"});'
+        ' const t = await r.text(); let j; try { j = JSON.parse(t); } catch(e) { return {status:r.status, raw:t.slice(0,180)}; }'
+        ' return {status:r.status, isValid:j.isValid, keys:Object.keys(j).slice(0,6)} }',
+        [body, fid],
+    )
+
+
+def run_probe():
+    """TEST_MODE=probe 快速诊断: 对比 WARP/直连 × 原生/rebrowser CDD 补丁下的解锁POST"""
+    log("=== PROBE 模式: 快速诊断解锁接口 403 ===")
+    results = []
+    for tag, no_proxy, rebrowser in [
+        ("WARP+原生CDP", False, False),
+        ("WARP+rebrowser", False, True),
+        ("直连+原生CDP", True, False),
+        ("直连+rebrowser", True, True),
+    ]:
+        proc = pw = None
+        try:
+            proc = start_electron("https://berryhub.org/", force_no_proxy=no_proxy)
+            pw, browser, ctx, pg = connect_page(rebrowser=rebrowser)
+            pg.goto("https://berryhub.org/", timeout=40000)
+            wait_berryhub_ready(pg, tries=60)
+            cks = [c["name"] for c in ctx.cookies("https://berryhub.org")]
+            log(f"[{tag}] cookies={cks}")
+            r = api_posts(pg)
+            if r["s"] != 200:
+                log(f"[{tag}] GET /wp-json/wp/v2/posts → {r['s']}")
+                results.append((tag, f"GET {r['s']}"))
+                continue
+            fid = str(r["j"][0]["id"])
+            res = probe_post(pg, fid)
+            log(f"[{tag}] POST 解锁探测 → {res}")
+            results.append((tag, res))
+        except Exception as e:
+            log(f"[{tag}] 异常: {str(e)[:160]}")
+            results.append((tag, f"ERR {str(e)[:100]}"))
+        finally:
+            try:
+                if pw: pw.stop()
+            except Exception:
+                pass
+            try:
+                if proc: kill_tree(proc)
+            except Exception:
+                pass
+            time.sleep(3)
+    log("=== PROBE 汇总 ===")
+    for tag, res in results:
+        log(f"  {tag}: {res}")
+    return 0
+
+
 def main():
+    if os.environ.get("TEST_MODE") == "probe":
+        return run_probe()
     # 当日尝试计数 (北京时间): 三重定时里前两次失败静默等重试, 最后一次仍失败才发一封失败通知
     attempt_n = 0
     if not TEST_MODE:
