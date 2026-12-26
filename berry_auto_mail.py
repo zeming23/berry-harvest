@@ -213,6 +213,32 @@ def rotate_warp():
     return None
 
 
+def restart_gate_session(proc, pw):
+    """轮换出口后重启 Electron 会话并重新过墙, 返回 (proc, pw, browser, ctx, pg)"""
+    try:
+        kill_tree(proc)
+    except Exception:
+        pass
+    try:
+        pw.stop()
+    except Exception:
+        pass
+    time.sleep(3)  # 等旧进程 CDP 端口 9223 完全释放
+    nproc = start_electron("https://berryhub.org/", force_no_proxy=False)
+    for ci in range(3):
+        try:
+            npw, nbrowser, nctx, npg = connect_page()
+            break
+        except Exception:
+            time.sleep(3)
+    else:
+        raise RuntimeError("轮换后 CDP 连接失败")
+    npg.goto("https://berryhub.org/", timeout=40000)
+    wait_berryhub_ready(npg)
+    log("轮换后已重新过墙")
+    return nproc, npw, nbrowser, nctx, npg
+
+
 def kill_tree(proc):
     """杀掉整个进程树 (xvfb-run/electron)"""
     try:
@@ -944,21 +970,30 @@ def main():
           raise RuntimeError("deadline 前未取到视频")
       log(f"视频候选: {video_cands}")
 
-      # 4/5) 逐候选下载+提密码, 首个出候选的胜出
+      # 4/5) 逐候选下载+提密码, 首个出候选的胜出; 坏出口 IP 直接轮换重试, 不浪费 OCR 时间
       all_cands = []
-      for vid in video_cands:
-          video_path, desc_path = download_video(vid)
-          if not video_path:
-              log(f"视频 {vid} 下载失败, 试下一个")
-              continue
-          desc = Path(desc_path).read_text(encoding="utf-8", errors="replace")
-          desc_cands = list(dict.fromkeys(re.findall(r"(\d{4,8})", desc)))[:3]
-          log(f"描述数字候选: {desc_cands}")
-          ocr_cands = ocr_password_candidates(video_path)
-          all_cands = list(dict.fromkeys(desc_cands + ocr_cands))
-          log(f"密码候选: {all_cands}")
+      for dl_rot in range(3):
+          for vid in video_cands:
+              video_path, desc_path = download_video(vid)
+              if not video_path:
+                  log(f"视频 {vid} 下载失败, 试下一个")
+                  continue
+              desc = Path(desc_path).read_text(encoding="utf-8", errors="replace")
+              desc_cands = list(dict.fromkeys(re.findall(r"(\d{4,8})", desc)))[:3]
+              log(f"描述数字候选: {desc_cands}")
+              ocr_cands = ocr_password_candidates(video_path)
+              all_cands = list(dict.fromkeys(desc_cands + ocr_cands))
+              log(f"密码候选: {all_cands}")
+              if all_cands:
+                  break
           if all_cands:
               break
+          if dl_rot < 2:
+              new_ip = rotate_warp()
+              if not new_ip:
+                  break
+              log(f"视频下载受阻, 轮换出口 → {new_ip} 重试 ({dl_rot+2}/3)")
+              proc, pw, browser, ctx, pg = restart_gate_session(proc, pw)
       if not all_cands:
           raise RuntimeError("OCR 未得到任何密码候选")
 
@@ -980,30 +1015,7 @@ def main():
                   log("WARP 轮换不可用, 停止重试")
                   break
               log(f"解锁遇 CF 403, 轮换出口 → {new_ip}, 重启会话重试")
-              try:
-                  kill_tree(proc)
-              except Exception:
-                  pass
-              try:
-                  pw.stop()
-              except Exception:
-                  pass
-              time.sleep(3)  # 等旧进程 CDP 端口 9223 完全释放, 否则新 Electron 起不来
-              try:
-                  proc = start_electron("https://berryhub.org/", force_no_proxy=False)
-                  for ci in range(3):
-                      try:
-                          pw, browser, ctx, pg = connect_page()
-                          break
-                      except Exception:
-                          time.sleep(3)
-                  else:
-                      raise RuntimeError("轮换后 CDP 连接失败")
-                  pg.goto("https://berryhub.org/", timeout=40000)
-                  wait_berryhub_ready(pg)
-                  log("轮换后已重新过墙")
-              except Exception as e:
-                  raise RuntimeError(f"轮换后重开会话失败: {str(e)[:80]}")
+              proc, pw, browser, ctx, pg = restart_gate_session(proc, pw)
           if sublink:
               break
       if not sublink:
