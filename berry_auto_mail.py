@@ -962,11 +962,64 @@ def run_probe2():
     return 0
 
 
+def run_unlock_worker(fid, pw, use_proxy=True, timeout=180):
+    """无 CDP Electron 主进程提交解锁表单 + 自动过 Turnstile, 返回 result dict"""
+    is_mac = sys.platform == "darwin"
+    is_win = os.name == "nt"
+    electron = (BASE / "node_modules" / "electron" / "dist/Electron.app/Contents/MacOS/Electron"
+                if is_mac else BASE / "node_modules" / "electron" /
+                ("dist/electron.exe" if is_win else "dist/electron"))
+    job = WORK / "unlock-job.json"
+    resf = WORK / "unlock-result.json"
+    job.write_text(json.dumps({"fid": str(fid), "pw": str(pw)}), encoding="utf-8")
+    resf.unlink(missing_ok=True)
+    env = dict(os.environ, ELECTRON_UNLOCK_JOB=str(job), ELECTRON_UNLOCK_RESULT=str(resf),
+               ELECTRON_DISABLE_SANDBOX="1")
+    if not is_mac:
+        env["ELECTRON_UA"] = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                              "(KHTML, like Gecko) Chrome/152.0.7977.130 Safari/537.36")
+    if use_proxy and egress_proxies():
+        env["ELECTRON_PROXY"] = egress_proxies()[0]
+        log(f"无CDP解锁器出口: {env['ELECTRON_PROXY']}")
+    else:
+        log("无CDP解锁器出口: 直连")
+    cmd = [str(electron), str(BASE / "unlock-worker.js")]
+    if not is_mac and not is_win:
+        cmd = ["xvfb-run", "-a"] + cmd
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        for _ in range(timeout):
+            if resf.exists():
+                try:
+                    return json.loads(resf.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+            time.sleep(1)
+        return {"ok": False, "stage": "python-timeout"}
+    finally:
+        kill_tree(proc)
+
+
+def run_probe3():
+    """TEST_MODE=probe3: 无 CDP Electron 主进程解锁挑战测试"""
+    log("=== PROBE3 模式: 无 CDP 主进程 Turnstile 挑战 ===")
+    for tag, use_proxy in [("WARP", True), ("直连", False)]:
+        try:
+            res = run_unlock_worker("9365", "0000", use_proxy=use_proxy)
+            log(f"[{tag}] 结果: {str(res)[:500]}")
+        except Exception as e:
+            log(f"[{tag}] 异常: {str(e)[:160]}")
+    return 0
+
+
 def main():
     if os.environ.get("TEST_MODE") == "probe":
         return run_probe()
     if os.environ.get("TEST_MODE") == "probe2":
         return run_probe2()
+    if os.environ.get("TEST_MODE") == "probe3":
+        return run_probe3()
     # 当日尝试计数 (北京时间): 三重定时里前两次失败静默等重试, 最后一次仍失败才发一封失败通知
     attempt_n = 0
     if not TEST_MODE:
